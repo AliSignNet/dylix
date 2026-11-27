@@ -46,7 +46,7 @@ jobs:
 
       - name: Install build dependencies
         run: |
-          brew install cmake ninja meson llvm
+          brew install cmake ninja meson llvm lld
 
       - name: Add Rust iOS targets
         run: |
@@ -59,8 +59,8 @@ jobs:
         run: |
           set -o pipefail
           export TOOLCHAINS=com.apple.dt.toolchain.XcodeDefault
-          # iSH 的 guest ELF 链接需要 LLVM ld.lld（Xcode 只带 ld64）
-          export DYLIX_LLD="$(brew --prefix llvm)/bin/ld.lld"
+          # iSH 的 guest ELF 链接需要 LLVM ld.lld（Xcode 只带 ld64，Homebrew 的 llvm 拆分出 lld）
+          export DYLIX_LLD="$(brew --prefix lld)/bin/ld.lld"
           "$DYLIX_LLD" --version
           python3 scripts/build.py --sdk-root "$GITHUB_WORKSPACE/LocalSDKs/iPhoneOS26.0.sdk" 2>&1 | tee build.log
 
