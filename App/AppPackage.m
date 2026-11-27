@@ -140,7 +140,7 @@ BOOL TMCAssembleAppBundle(NSString *build, NSString *stagedExecutable, NSDiction
     NSArray *resources = [config[@"appResources"] isKindOfClass:NSArray.class] ? config[@"appResources"] : @[];
     NSString *base = projectRoot.stringByStandardizingPath;
     for (id entry in resources) {
-        if (![entry isKindOfClass:NSString.class] || !entry.length || [entry isAbsolutePath]) {
+        if (![entry isKindOfClass:NSString.class] || [(NSString *)entry length] == 0 || [entry isAbsolutePath]) {
             if (error) *error = IPAFailure(3, @"appResources 需要工程内的相对路径");
             [manager removeItemAtPath:bundle error:nil];
             return NO;
