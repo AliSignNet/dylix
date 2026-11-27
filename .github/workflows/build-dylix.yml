@@ -9,16 +9,33 @@ on:
 permissions:
   contents: read
 
+env:
+  # 固定 Xcode 版本：iOS 26 SDK 与 LocalSDKs/iPhoneOS26.0.sdk 对应
+  XCODE_VERSION: '26.0.1'
+
 jobs:
   build:
     name: Build unsigned IPA
     if: ${{ github.event.repository.private == false }}
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 180
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      - name: Select Xcode
+        run: |
+          set -euo pipefail
+          XCODE_APP="/Applications/Xcode_${XCODE_VERSION}.app"
+          if [ ! -d "$XCODE_APP" ]; then
+            echo "::error::未找到 Xcode ${XCODE_VERSION}（${XCODE_APP}）"
+            ls -d /Applications/Xcode*.app || true
+            exit 1
+          fi
+          sudo xcode-select -s "$XCODE_APP"
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
 
       - name: Report host toolchain
         run: |
