@@ -1,0 +1,64 @@
+name: Build Dylix
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/build-dylix.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build unsigned IPA
+    runs-on: macos-15
+    timeout-minutes: 180
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Report host toolchain
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          python3 --version
+          rustc --version
+
+      - name: Install build dependencies
+        run: |
+          brew install cmake ninja meson
+
+      - name: Add Rust iOS targets
+        run: |
+          rustup target add aarch64-apple-ios x86_64-apple-ios
+
+      - name: Fetch pinned toolchain
+        run: python3 scripts/fetch_toolchain.py
+
+      - name: Build Dylix (unsigned)
+        run: |
+          set -o pipefail
+          export TOOLCHAINS=com.apple.dt.toolchain.XcodeDefault
+          python3 scripts/build.py --sdk-root "$GITHUB_WORKSPACE/LocalSDKs/iPhoneOS26.0.sdk" 2>&1 | tee build.log
+
+      - name: Upload IPA
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Dylix-ipa
+          path: |
+            build/*.ipa
+            *.ipa
+          if-no-files-found: warn
+          retention-days: 30
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dylix-build-logs
+          path: build.log
+          if-no-files-found: ignore
+          retention-days: 7
