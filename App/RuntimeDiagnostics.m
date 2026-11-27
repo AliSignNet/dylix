@@ -13,7 +13,7 @@ BOOL TFShouldStripSymbols(NSDictionary *config){
 static NSDictionary *RuntimeSections(NSData *data){
  if(data.length<sizeof(struct mach_header_64))return nil;
  const uint8_t *b=data.bytes;struct mach_header_64 h;memcpy(&h,b,sizeof(h));
- if(h.magic!=MH_MAGIC_64||h.filetype!=MH_DYLIB||!Span(data.length,sizeof(h),h.sizeofcmds))return nil;
+ if(h.magic!=MH_MAGIC_64||(h.filetype!=MH_DYLIB&&h.filetype!=MH_EXECUTE)||!Span(data.length,sizeof(h),h.sizeofcmds))return nil;
  uint64_t off=sizeof(h),limit=sizeof(h)+h.sizeofcmds;NSMutableDictionary *out=[NSMutableDictionary new];
  out[@"cpu"]=@[@(h.cputype),@(h.cpusubtype),@(h.flags)];
  for(uint32_t i=0;i<h.ncmds;i++){

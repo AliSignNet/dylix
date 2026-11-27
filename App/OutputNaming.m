@@ -1,7 +1,8 @@
 #import "OutputNaming.h"
 #import "DebPackage.h"
+#import "AppPackage.h"
 
-NSString *TMCDefaultOutputPattern(NSString *extension){return [extension isEqual:@"deb"]?@"{name}_{version}_{platform}-{packageArch}":@"{name}";}
+NSString *TMCDefaultOutputPattern(NSString *extension){return [extension isEqual:@"deb"]?@"{name}_{version}_{platform}-{packageArch}":[extension isEqual:@"ipa"]?@"{name}_{version}":@"{name}";}
 NSDictionary<NSString *,NSString *> *TMCOutputContext(NSString *root,NSString *product,NSDate *date){
  NSString *control=[NSString stringWithContentsOfFile:[root stringByAppendingPathComponent:@"control"] encoding:NSUTF8StringEncoding error:nil];NSMutableDictionary *meta=[NSMutableDictionary new];
  for(NSString *line in [control componentsSeparatedByString:@"\n"]){NSRange colon=[line rangeOfString:@":"];if(colon.location!=NSNotFound&&![line hasPrefix:@" "]&&![line hasPrefix:@"\t"])meta[[[line substringToIndex:colon.location] lowercaseString]]=[[line substringFromIndex:colon.location+1] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];}
@@ -10,7 +11,8 @@ NSDictionary<NSString *,NSString *> *TMCOutputContext(NSString *root,NSString *p
  NSString *name=[meta[@"name"] length]?meta[@"name"]:[config[@"name"] isKindOfClass:NSString.class]?config[@"name"]:product;
  NSString *scheme=TMCPackageScheme(config,control);NSString *packageArch=[scheme isEqual:@"rootful"]?@"iphoneos-arm":[scheme isEqual:@"roothide"]?@"iphoneos-arm64e":@"iphoneos-arm64";
  BOOL defaultMetadata=!control.length&&![config[@"package"] isEqual:@NO];
- return @{@"name":name?:product,@"product":product,@"version":[meta[@"version"] length]?meta[@"version"]:defaultMetadata?@"1.0.0":@"unversioned",@"platform":@"iphoneos",@"packageArch":[packageArch componentsSeparatedByString:@"-"].lastObject,@"scheme":scheme,@"architecture":packageArch,@"arch":[config[@"cpuArchitecture"] isEqual:@"arm64e"]?@"arm64e":@"arm64",@"date":day,@"time":time,@"package":[meta[@"package"] length]?meta[@"package"]:defaultMetadata?[@"local.mobilecompiler." stringByAppendingString:product.lowercaseString]:@"unpackaged",@"author":[meta[@"author"] length]?meta[@"author"]:[meta[@"maintainer"] length]?meta[@"maintainer"]:@"Unknown"};
+ NSDictionary *appMetadata=TMCAppBundleMetadata(config,name?:product,nil);
+ return @{@"name":name?:product,@"product":product,@"bundleID":appMetadata[@"bundleID"],@"version":[meta[@"version"] length]?meta[@"version"]:defaultMetadata?@"1.0.0":@"unversioned",@"platform":@"iphoneos",@"packageArch":[packageArch componentsSeparatedByString:@"-"].lastObject,@"scheme":scheme,@"architecture":packageArch,@"arch":[config[@"cpuArchitecture"] isEqual:@"arm64e"]?@"arm64e":@"arm64",@"date":day,@"time":time,@"package":[meta[@"package"] length]?meta[@"package"]:defaultMetadata?[@"local.mobilecompiler." stringByAppendingString:product.lowercaseString]:@"unpackaged",@"author":[meta[@"author"] length]?meta[@"author"]:[meta[@"maintainer"] length]?meta[@"maintainer"]:@"Unknown"};
 }
 static NSString *InvalidOutput(NSError **error,NSString *message){if(error)*error=[NSError errorWithDomain:@"OutputNaming" code:1 userInfo:@{NSLocalizedDescriptionKey:message}];return nil;}
 NSString *TMCOutputFilename(NSString *pattern,NSString *extension,NSDictionary<NSString *,NSString *> *context,NSError **error){
@@ -19,9 +21,10 @@ NSString *TMCOutputFilename(NSString *pattern,NSString *extension,NSDictionary<N
  NSCharacterSet *bad=[[NSCharacterSet characterSetWithCharactersInString:@"/\\:"] mutableCopy];NSMutableCharacterSet *unsafe=[bad mutableCopy];[unsafe formUnionWithCharacterSet:NSCharacterSet.controlCharacterSet];
  for(NSTextCheckingResult *match in matches.reverseObjectEnumerator){NSString *key=[pattern substringWithRange:[match rangeAtIndex:1]],*value=context[key];if(!value)return InvalidOutput(error,[@"未知模板参数：" stringByAppendingString:key]);value=[[value componentsSeparatedByCharactersInSet:unsafe] componentsJoinedByString:@"_"];[name replaceCharactersInRange:match.range withString:value];}
  if([name rangeOfCharacterFromSet:unsafe].location!=NSNotFound||[name containsString:@"{"]||[name containsString:@"}"])return InvalidOutput(error,@"文件名模板含路径字符、控制符或未配对的大括号");
- NSString *base=[name stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];NSString *suffix=[@"." stringByAppendingString:extension];if([base.lowercaseString hasSuffix:suffix])base=[base substringToIndex:base.length-suffix.length];
+ NSString *base=[name stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];BOOL hasExtension=extension.length>0;NSString *suffix=hasExtension?[@"." stringByAppendingString:extension]:nil;if(hasExtension&&[base.lowercaseString hasSuffix:suffix])base=[base substringToIndex:base.length-suffix.length];
  if(!base.length||[base hasPrefix:@"."]||[base lengthOfBytesUsingEncoding:NSUTF8StringEncoding]>180)return InvalidOutput(error,@"文件名应为可见名称，且展开后不超过180个UTF-8字节");
- return [base stringByAppendingPathExtension:extension];
+ // A bare executable has no extension; never append a trailing dot.
+ return hasExtension?[base stringByAppendingPathExtension:extension]:base;
 }
 
 NSDictionary *TMCEffectiveBuildOptions(NSDictionary *config,NSUserDefaults *defaults){
@@ -33,7 +36,17 @@ NSDictionary *TMCEffectiveBuildOptions(NSDictionary *config,NSUserDefaults *defa
  resolved[@"package"]=config[@"package"]?:([defaults objectForKey:@"StudioPackageEnabled"]?:@YES);
  NSArray *schemes=config[@"packageSchemes"];if(![schemes isKindOfClass:NSArray.class]){NSString *legacy=config[@"packageScheme"];schemes=legacy?@[legacy]:[defaults arrayForKey:@"StudioPackageSchemes"]?:@[@"rootless"];}
  NSMutableArray *valid=[NSMutableArray new];for(NSString *scheme in @[@"rootless",@"rootful",@"roothide"])if([schemes containsObject:scheme])[valid addObject:scheme];resolved[@"packageSchemes"]=valid;resolved[@"packageScheme"]=valid.firstObject?:@"rootless";
- for(NSString *ext in @[@"deb",@"dylib"]){NSString *key=[@"outputPattern-" stringByAppendingString:ext];NSString *pattern=[config[key] isKindOfClass:NSString.class]?config[key]:nil;resolved[key]=pattern.length?pattern:([defaults stringForKey:[@"StudioOutputPattern-" stringByAppendingString:ext]]?:TMCDefaultOutputPattern(ext));}
+ for(NSString *ext in @[@"deb",@"dylib",@"ipa",@"binary"]){NSString *key=[@"outputPattern-" stringByAppendingString:ext];NSString *pattern=[config[key] isKindOfClass:NSString.class]?config[key]:nil;resolved[key]=pattern.length?pattern:([defaults stringForKey:[@"StudioOutputPattern-" stringByAppendingString:ext]]?:TMCDefaultOutputPattern(ext));}
+ // Standalone products reuse the same configuration surface as tweaks.
+ NSString *kind=[config[@"outputKind"] isKindOfClass:NSString.class]?config[@"outputKind"]:[defaults stringForKey:@"StudioOutputKind"];
+ resolved[@"outputKind"]=[@[@"dylib",@"executable",@"app"] containsObject:kind]?kind:@"dylib";
+ NSDictionary *defaultKeys=@{@"appBundleIdentifier":@"StudioAppBundleIdentifier",@"appDisplayName":@"StudioAppDisplayName",@"appVersion":@"StudioAppVersion",@"appBuildNumber":@"StudioAppBuildNumber",@"appExecutable":@"StudioAppExecutable"};
+ for(NSString *key in defaultKeys){
+  NSString *value=[config[key] isKindOfClass:NSString.class]?config[key]:[defaults stringForKey:defaultKeys[key]];
+  if(value.length)resolved[key]=value;
+ }
+ resolved[@"exportIPA"]=config[@"exportIPA"]?:([defaults objectForKey:@"StudioExportIPA"]?:@YES);
+ if([config[@"appResources"] isKindOfClass:NSArray.class])resolved[@"appResources"]=config[@"appResources"];
  return resolved;
 }
 
