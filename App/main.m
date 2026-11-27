@@ -20,6 +20,7 @@
 #import "PackageLinking.h"
 #import "DylibSignature.h"
 #import "OutputNaming.h"
+#import "AppPackage.h"
 #import "ArchiveImport.h"
 #import "SDKResources.h"
 #import "Incoming/TFIncoming.h"
@@ -681,9 +682,15 @@ extern UIViewController *TMCStorageBackup258Regression(void);
         NSString *packageControl=[NSString stringWithContentsOfFile:controlPath encoding:NSUTF8StringEncoding error:nil];
         NSArray *packageSchemes=config[@"packageSchemes"];BOOL multipleSchemes=[config[@"package"] boolValue]&&packageSchemes.count>1;NSString *packageScheme=TMCPackageScheme(config,packageControl);NSString *cpu=[config[@"cpuArchitecture"] isEqual:@"arm64e"]?@"arm64e":@"arm64";
         NSDictionary *namingContext=TMCOutputContext(projectDirectory,tweakName,[NSDate dateWithTimeIntervalSince1970:startedAt]);
+        NSString *outputKind=TMCOutputKindForConfig(config);BOOL standalone=![outputKind isEqual:@"dylib"];BOOL appOutput=[outputKind isEqual:@"app"];
+        NSDictionary *appMetadata=standalone?TMCAppBundleMetadata(config,tweakName,minimum):nil;
         NSError *namingError=nil;NSString *dylibName=TMCOutputFilename(dylibPattern,@"dylib",namingContext,&namingError);NSString *debName=[config[@"package"] boolValue]?TMCOutputFilename(debPattern,@"deb",namingContext,&namingError):@"unused.deb";
+        NSString *binaryName=standalone?TMCOutputFilename(config[@"outputPattern-binary"],@"",namingContext,&namingError):nil;
+        NSString *ipaName=appOutput?TMCOutputFilename(config[@"outputPattern-ipa"],@"ipa",namingContext,&namingError):nil;
+        NSString *linkedName=standalone?(appOutput?[@".app-stage/" stringByAppendingString:appMetadata[@"executable"]]:binaryName):dylibName;
         if(multipleSchemes&&[config[@"package"] boolValue]){debName=TMCVariantOutputFilename(debPattern,@"deb",namingContext,packageSchemes,packageScheme,&namingError);}
-        if(!dylibName||!debName){
+        BOOL namingValid=standalone?(binaryName&&(!appOutput||ipaName)):(dylibName&&debName);
+        if(!namingValid){
             TMCLog(log,"output naming error: %s\n",namingError.localizedDescription.UTF8String);TMCLog(log,"BUILD FAILED — output naming; duration=%.2fs\n",NSProcessInfo.processInfo.systemUptime-startedUptime);fflush(log);fclose(input);fclose(log);
             NSDictionary *failure=@{@"execution":@"embedded iOS frameworks",@"success":@NO,@"commands":@[],@"outputNamingError":namingError.localizedDescription?:@"文件名模板有误",@"startedAt":@(startedAt),@"finishedAt":@(NSDate.date.timeIntervalSince1970),@"durationSeconds":@(NSProcessInfo.processInfo.systemUptime-startedUptime)};
             [[NSJSONSerialization dataWithJSONObject:failure options:NSJSONWritingPrettyPrinted error:nil] writeToFile:[build stringByAppendingPathComponent:@"report.json"] atomically:YES];
@@ -691,6 +698,7 @@ extern UIViewController *TMCStorageBackup258Regression(void);
         }
         TMCLog(log,"metadata: %s; internal product: %s; output dylib: %s; output deb: %s\n",customMetadata?"project control/plist":"default test metadata (com.example.target)",tweakName.UTF8String,dylibName.UTF8String,debName.UTF8String);
         TMCLog(log,"package scheme=%s; CPU=%s; package enabled=%s\n",packageScheme.UTF8String,cpu.UTF8String,[config[@"package"] isEqual:@NO]?"no":"yes");
+        TMCLog(log,"output kind=%s; linked artifact=%s\n",outputKind.UTF8String,linkedName.UTF8String);
         NSMutableArray<NSArray<NSString *> *> *commands = [NSMutableArray array];
         NSMutableArray *objects = [NSMutableArray array];
         NSMutableArray *compileSources = [NSMutableArray array];
@@ -737,12 +745,20 @@ extern UIViewController *TMCStorageBackup258Regression(void);
             [objects addObject:object];
             [compileSources addObject:[originalSources[index] substringFromIndex:projectDirectory.length+1]];
         }
-        NSMutableArray *link = [@[@"ld64.lld", @"-dylib", @"-arch", cpu, @"-platform_version", @"ios", minimum, sdkVersion, @"-syslibroot", sdk, @"-lSystem", @"-lobjc", @"-lc++", @"-framework", @"Foundation", @"-framework", @"UIKit", @"-F", vendorFrameworks, @"-rpath", [packageScheme isEqual:@"rootless"]?@"/var/jb/Library/Frameworks":[packageScheme isEqual:@"roothide"]?@"@loader_path/.jbroot/Library/Frameworks":@"/Library/Frameworks", @"-undefined", @"dynamic_lookup", @"-install_name", [NSString stringWithFormat:[packageScheme isEqual:@"roothide"]?@"@loader_path/.jbroot/Library/MobileSubstrate/DynamicLibraries/%@.dylib":@"@rpath/%@.dylib", tweakName]] mutableCopy];
-        link = [TMCPackageLinkArguments(link, packageScheme, vendorFrameworks, tweakName) mutableCopy];
+        NSMutableArray *link = [@[@"ld64.lld", @"-arch", cpu, @"-platform_version", @"ios", minimum, sdkVersion, @"-syslibroot", sdk, @"-lSystem", @"-lobjc", @"-lc++", @"-framework", @"Foundation", @"-framework", @"UIKit", @"-F", vendorFrameworks] mutableCopy];
+        if (standalone) {
+            // Standalone images resolve every symbol at link time and get a file
+            // based entry point; ad-hoc signing keeps the Mach-O self-consistent.
+            [link addObjectsFromArray:@[@"-execute", @"-e", @"_main", @"-rpath", @"@executable_path/Frameworks", @"-adhoc_codesign"]];
+        } else {
+            [link addObjectsFromArray:@[@"-dylib", @"-rpath", [packageScheme isEqual:@"rootless"]?@"/var/jb/Library/Frameworks":[packageScheme isEqual:@"roothide"]?@"@loader_path/.jbroot/Library/Frameworks":@"/Library/Frameworks", @"-undefined", @"dynamic_lookup", @"-install_name", [NSString stringWithFormat:[packageScheme isEqual:@"roothide"]?@"@loader_path/.jbroot/Library/MobileSubstrate/DynamicLibraries/%@.dylib":@"@rpath/%@.dylib", tweakName]]];
+            link = [TMCPackageLinkArguments(link, packageScheme, vendorFrameworks, tweakName) mutableCopy];
+        }
         for (NSString *framework in config[@"frameworks"]) [link addObjectsFromArray:@[@"-framework", framework]];
         for (NSString *library in config[@"libraries"]) [link addObject:[@"-l" stringByAppendingString:library]];
         [link addObjectsFromArray:objects];
-        [link addObjectsFromArray:@[@"-o", [build stringByAppendingPathComponent:dylibName]]];
+        if (appOutput) [NSFileManager.defaultManager createDirectoryAtPath:[build stringByAppendingPathComponent:@".app-stage"] withIntermediateDirectories:YES attributes:nil error:nil];
+        [link addObjectsFromArray:@[@"-o", [build stringByAppendingPathComponent:linkedName]]];
         [commands addObject:link];
         TMCLog(log, "source count=%lu; compile all objects, then link once\n", (unsigned long)projectSources.count);
         NSString *inputFingerprint=TFAIBuildInputFingerprint(projectDirectory,config);NSString *checkpointCache=self.checkpointCacheDirectory?:[NSSearchPathForDirectoriesInDomains(NSCachesDirectory,NSUserDomainMask,YES).firstObject stringByAppendingPathComponent:@"DylixBuildCheckpoints"];
@@ -770,16 +786,18 @@ extern UIViewController *TMCStorageBackup258Regression(void);
             }
         }
         // LLVM 14 LLD accepts -arch arm64e but emits ARM64_ALL. Reject it before packaging.
-        if(!compileFailed&&[cpu isEqual:@"arm64e"]){NSData *linked=[NSData dataWithContentsOfFile:[build stringByAppendingPathComponent:dylibName]];struct mach_header_64 mh={0};if(linked.length>=sizeof(mh))[linked getBytes:&mh length:sizeof(mh)];if((mh.cpusubtype&0xffffff)!=2){compileFailed=YES;TMCLog(log,"error: 当前内嵌 LLVM 14 链接器将 arm64e 输出为 arm64，已停止打包。请在项目设置选择 arm64；iphoneos-arm64e 隐根包可使用 arm64 动态库。真正 arm64e ABI 需要更新链接器。\n");[NSFileManager.defaultManager removeItemAtPath:[build stringByAppendingPathComponent:dylibName] error:nil];}}
+        if(!compileFailed&&[cpu isEqual:@"arm64e"]){NSData *linked=[NSData dataWithContentsOfFile:[build stringByAppendingPathComponent:linkedName]];struct mach_header_64 mh={0};if(linked.length>=sizeof(mh))[linked getBytes:&mh length:sizeof(mh)];if((mh.cpusubtype&0xffffff)!=2){compileFailed=YES;TMCLog(log,"error: 当前内嵌 LLVM 14 链接器将 arm64e 输出为 arm64，已停止打包。请在项目设置选择 arm64；iphoneos-arm64e 隐根包可使用 arm64 动态库。真正 arm64e ABI 需要更新链接器。\n");[NSFileManager.defaultManager removeItemAtPath:[build stringByAppendingPathComponent:linkedName] error:nil];}}
         BOOL toolSuccess = !self.cancelRequested && !compileFailed && projectSources.count > 0 && results.count == commands.count && [results.lastObject[@"exit"] intValue] == 0;
         NSMutableDictionary *releaseIndexes=[NSMutableDictionary new];NSMutableArray *symbolProcessing=[NSMutableArray new];NSError *symbolError=nil;
         BOOL stripSymbols=TFShouldStripSymbols(config);
-        if(toolSuccess&&stripSymbols){toolSuccess=TMCProcessReleaseSymbols(link,dylibName,packageScheme,build,input,log,releaseIndexes,symbolProcessing,&symbolError);if(!toolSuccess)[NSFileManager.defaultManager removeItemAtPath:[build stringByAppendingPathComponent:dylibName] error:nil];}
-        if(toolSuccess && !TMCValidateDylibSignature([NSData dataWithContentsOfFile:[build stringByAppendingPathComponent:dylibName]], &symbolError)) { toolSuccess=NO; TMCLog(log,"签名验证失败：%s\n",symbolError.localizedDescription.UTF8String); [NSFileManager.defaultManager removeItemAtPath:[build stringByAppendingPathComponent:dylibName] error:nil]; }
-        NSMutableDictionary *report = [@{@"execution": @"embedded iOS frameworks", @"commands": results, @"logos":logosResults, @"sourceCount":@(projectSources.count), @"success":@NO, @"projectName":tweakName,@"packageScheme":packageScheme,@"cpuArchitecture":cpu,@"sdkVersion":sdkVersion,@"deploymentTarget":minimum} mutableCopy];
+        if(toolSuccess&&stripSymbols){toolSuccess=TMCProcessReleaseSymbols(link,linkedName,packageScheme,build,input,log,releaseIndexes,symbolProcessing,&symbolError);if(!toolSuccess)[NSFileManager.defaultManager removeItemAtPath:[build stringByAppendingPathComponent:linkedName] error:nil];}
+        NSData *linkedData=toolSuccess?[NSData dataWithContentsOfFile:[build stringByAppendingPathComponent:linkedName]]:nil;
+        BOOL signatureValid=toolSuccess&&(standalone?TMCValidateExecutableSignature(linkedData,&symbolError):TMCValidateDylibSignature(linkedData,&symbolError));
+        if(toolSuccess && !signatureValid) { toolSuccess=NO; TMCLog(log,"签名验证失败：%s\n",symbolError.localizedDescription.UTF8String); [NSFileManager.defaultManager removeItemAtPath:[build stringByAppendingPathComponent:linkedName] error:nil]; }
+        NSMutableDictionary *report = [@{@"execution": @"embedded iOS frameworks", @"commands": results, @"logos":logosResults, @"sourceCount":@(projectSources.count), @"success":@NO, @"projectName":tweakName,@"packageScheme":packageScheme,@"cpuArchitecture":cpu,@"sdkVersion":sdkVersion,@"deploymentTarget":minimum,@"outputKind":outputKind,@"app":appMetadata?:@{}} mutableCopy];
         report[@"signatureVerified"]=@(toolSuccess);
         report[@"cachePolicy"]=self.checkpointCacheDirectory?@"clean_current_project_current_session":@"manual";report[@"stripSymbols"]=@(stripSymbols);report[@"symbolProcessing"]=symbolProcessing;if(symbolError)report[@"packageError"]=symbolError.localizedDescription;
-        NSMutableArray *artifacts = [NSMutableArray arrayWithObject:dylibName];
+        NSMutableArray *artifacts = [NSMutableArray arrayWithObject:linkedName];
         for (NSString *object in objects) [artifacts addObject:object.lastPathComponent];
         for (NSString *name in artifacts) {
             NSData *data = [NSData dataWithContentsOfFile:[build stringByAppendingPathComponent:name]];
@@ -788,9 +806,23 @@ extern UIViewController *TMCStorageBackup258Regression(void);
                 report[name] = @{@"bytes": @(data.length), @"magic": @(header.magic), @"cputype": @(header.cputype), @"cpusubtype":@(header.cpusubtype), @"filetype": @(header.filetype)};
             }
         }
-        BOOL shouldPackage=[config[@"package"] boolValue];
+        BOOL shouldPackage=[config[@"package"] boolValue]&&!standalone;
         NSMutableArray *namedArtifacts=[NSMutableArray new],*packages=[NSMutableArray new],*variantReports=[NSMutableArray new];
-        if(toolSuccess&&!shouldPackage){report[@"success"]=@YES;report[@"packageSkipped"]=@"Dynamic library build requested";[namedArtifacts addObject:dylibName];}
+        NSString *finalImagePath=linkedName;
+        if(toolSuccess&&!standalone&&!shouldPackage){report[@"success"]=@YES;report[@"packageSkipped"]=@"Dynamic library build requested";[namedArtifacts addObject:dylibName];}
+        if(toolSuccess&&standalone){NSError *appError=nil;BOOL ok=YES;
+          if(appOutput){NSString *bundlePath=nil;
+            ok=TMCAssembleAppBundle(build,linkedName,appMetadata,config,projectDirectory,&bundlePath,log,&appError);
+            if(ok){[namedArtifacts addObject:bundlePath.lastPathComponent];finalImagePath=[[bundlePath.lastPathComponent stringByAppendingPathComponent:appMetadata[@"executable"]] copy];
+              if([config[@"exportIPA"] boolValue]){NSString *ipaPath=[build stringByAppendingPathComponent:ipaName];
+                if(TMCWriteIPA(bundlePath,ipaPath,&appError)){NSData *ipa=[NSData dataWithContentsOfFile:ipaPath];self.lastPackage=ipaPath;[namedArtifacts addObject:ipaName];TMCLog(log,"未签名 IPA 已生成：%s（%lu 字节）\n",ipaName.UTF8String,(unsigned long)ipa.length);}
+                else ok=NO;
+              }else TMCLog(log,"已按设置跳过 IPA 打包，仅保留 .app。\n");
+            }
+            [NSFileManager.defaultManager removeItemAtPath:[build stringByAppendingPathComponent:@".app-stage"] error:nil];
+          }else{[namedArtifacts addObject:linkedName];TMCLog(log,"可执行文件已生成：%s\n",linkedName.UTF8String);}
+          report[@"success"]=@(ok);if(!ok)report[@"packageError"]=appError.localizedDescription?:@"App 产物生成失败";TMCLog(log,"standalone product: %s\n",ok?"ok":"failed");
+        }
         if(toolSuccess&&shouldPackage){BOOL allPassed=YES;
           for(NSString *scheme in packageSchemes){
             if(self.cancelRequested){allPassed=NO;break;}
@@ -819,13 +851,13 @@ extern UIViewController *TMCStorageBackup258Regression(void);
           report[@"success"]=@(allPassed&&packages.count==packageSchemes.count&&packages.count>0);
         }
         if(packages.count)report[@"package"]=packages.firstObject;report[@"packages"]=packages;report[@"variants"]=variantReports;report[@"packageSchemes"]=packageSchemes;
-        report[@"outputNaming"]=@{@"debPattern":debPattern,@"dylibPattern":dylibPattern,@"context":namingContext,@"dylib":dylibName,@"deb":debName};
+        report[@"outputNaming"]=@{@"debPattern":debPattern,@"dylibPattern":dylibPattern,@"ipaPattern":config[@"outputPattern-ipa"]?:@"",@"binaryPattern":config[@"outputPattern-binary"]?:@"",@"context":namingContext,@"dylib":dylibName,@"deb":debName,@"binary":binaryName?:@"",@"ipa":ipaName?:@""};
         if(self.cancelRequested){report[@"success"]=@NO;report[@"packageError"]=@"构建已取消；保留检查点供重新审批后续跑。";}
         report[@"cancelled"]=@(self.cancelRequested);report[@"checkpoint"]=@"checkpoint.json";
         report[@"provenance"]=provenance;
         report[@"runtimeVerified"]=@NO;report[@"sdkSettings"]=sdkSettings;
         NSMutableArray *symbolImages=[NSMutableArray new];
-        NSMutableOrderedSet *imagePaths=[NSMutableOrderedSet orderedSetWithObject:dylibName];
+        NSMutableOrderedSet *imagePaths=[NSMutableOrderedSet orderedSetWithObject:finalImagePath];
         for(NSDictionary *variant in variantReports)if(variant[@"dylib"])[imagePaths addObject:variant[@"dylib"]];
         for(NSString *imagePath in imagePaths){NSMutableDictionary *index=[(releaseIndexes[imagePath]?:TFBinaryIndex([NSData dataWithContentsOfFile:[build stringByAppendingPathComponent:imagePath]])) mutableCopy];if([index[@"uuid"] length]){index[@"file"]=imagePath;[symbolImages addObject:index];}}
         report[@"binaryImages"]=symbolImages;
@@ -834,14 +866,14 @@ extern UIViewController *TMCStorageBackup258Regression(void);
         TMCLog(log,"运行验证：尚未在宿主中验证；构建通过不代表运行无误。\n");
         BOOL exportDylib=[config[@"exportDylib"] boolValue];report[@"exportDylib"]=@(exportDylib);
         if(!exportDylib&&shouldPackage&&[report[@"success"] boolValue]){for(NSString *name in [namedArtifacts copy])if([name.pathExtension isEqual:@"dylib"]){[NSFileManager.defaultManager removeItemAtPath:[build stringByAppendingPathComponent:name] error:nil];[namedArtifacts removeObject:name];}TMCLog(log,"仅导出 DEB：动态库已包含在安装包中。\n");}
-        if(!exportDylib&&!shouldPackage){report[@"success"]=@NO;report[@"packageError"]=@"请在构建设置至少勾选 dylib 或 deb。";for(NSString *name in [namedArtifacts copy]){[NSFileManager.defaultManager removeItemAtPath:[build stringByAppendingPathComponent:name] error:nil];}[namedArtifacts removeAllObjects];}
+        if(!standalone&&!exportDylib&&!shouldPackage){report[@"success"]=@NO;report[@"packageError"]=@"请在构建设置至少勾选 dylib 或 deb。";for(NSString *name in [namedArtifacts copy]){[NSFileManager.defaultManager removeItemAtPath:[build stringByAppendingPathComponent:name] error:nil];}[namedArtifacts removeAllObjects];}
         report[@"namedArtifacts"]=namedArtifacts;
         report[@"startedAt"]=@(startedAt);
         report[@"finishedAt"]=@(NSDate.date.timeIntervalSince1970);
         report[@"durationSeconds"]=@(NSProcessInfo.processInfo.systemUptime-startedUptime);
         TMCLog(log,"%s · %lu 个源码 · 耗时 %.2f 秒\n",[report[@"success"] boolValue]?"构建成功":"构建失败",(unsigned long)projectSources.count,[report[@"durationSeconds"] doubleValue]);
         for(NSString *artifact in namedArtifacts){NSDictionary *a=[NSFileManager.defaultManager attributesOfItemAtPath:[build stringByAppendingPathComponent:artifact] error:nil];TMCLog(log,"生成文件：%s · %s\n",artifact.UTF8String,[NSByteCountFormatter stringFromByteCount:a.fileSize countStyle:NSByteCountFormatterCountStyleFile].UTF8String);}
-        TMCLog(log,"签名状态：所有成功导出的动态库均已通过 ad-hoc 签名页哈希验证；设备加载仍需目标环境实测。\n");
+        TMCLog(log,"签名状态：所有成功导出的产物均已通过 ad-hoc 签名页哈希验证；设备加载仍需目标环境实测。\n");
         NSData *json = [NSJSONSerialization dataWithJSONObject:report options:NSJSONWritingPrettyPrinted error:nil];
         [json writeToFile:[build stringByAppendingPathComponent:@"report.json"] atomically:YES];
         fflush(log);

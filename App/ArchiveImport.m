@@ -252,16 +252,17 @@ NSDictionary *TMCPrepareImportedProject(NSString *root, NSString *fallbackName, 
     NSFileManager *fm=NSFileManager.defaultManager;NSString *manifest=[root stringByAppendingPathComponent:@"MobileCompiler.json"];
     BOOL existing=[fm fileExistsAtPath:manifest];
     NSMutableDictionary *config=existing?[ReadManifest(root,error) mutableCopy]:[NSMutableDictionary new];if(!config)return nil;
-    for(NSString *key in @[@"packageSchemes",@"sources",@"includeDirectories",@"defines",@"warningFlags",@"frameworks",@"libraries",@"forcedIncludes"]){
+    for(NSString *key in @[@"packageSchemes",@"sources",@"includeDirectories",@"defines",@"warningFlags",@"frameworks",@"libraries",@"forcedIncludes",@"appResources"]){
         id value=config[key];if(!value)continue;
         if(![value isKindOfClass:NSArray.class]){if(error)*error=ImportError(TMCArchiveProjectInvalid,[key stringByAppendingString:@" 应为数组"]);return nil;}
         for(id item in value)if(![item isKindOfClass:NSString.class]){if(error)*error=ImportError(TMCArchiveProjectInvalid,[key stringByAppendingString:@" 应只包含字符串"]);return nil;}
     }
-    for(NSString *key in @[@"name",@"productName",@"prefixHeader",@"optimization",@"logosGenerator",@"sdkVersion",@"deploymentTarget",@"cxxStandard",@"cStandard",@"outputPattern-deb",@"outputPattern-dylib"])if(config[key]&&![config[key] isKindOfClass:NSString.class]){if(error)*error=ImportError(TMCArchiveProjectInvalid,[key stringByAppendingString:@" 应为字符串"]);return nil;}
+    for(NSString *key in @[@"name",@"productName",@"prefixHeader",@"optimization",@"logosGenerator",@"sdkVersion",@"deploymentTarget",@"cxxStandard",@"cStandard",@"outputPattern-deb",@"outputPattern-dylib",@"outputPattern-ipa",@"outputPattern-binary",@"outputKind",@"appBundleIdentifier",@"appDisplayName",@"appVersion",@"appBuildNumber",@"appExecutable"])if(config[key]&&![config[key] isKindOfClass:NSString.class]){if(error)*error=ImportError(TMCArchiveProjectInvalid,[key stringByAppendingString:@" 应为字符串"]);return nil;}
     if(config[@"packageSchemes"]&&![config[@"packageSchemes"] count]){if(error)*error=ImportError(TMCArchiveProjectInvalid,@"packageSchemes 至少选择一项");return nil;}
     for(NSString *scheme in config[@"packageSchemes"])if(![@[@"rootless",@"rootful",@"roothide"] containsObject:scheme]){if(error)*error=ImportError(TMCArchiveProjectInvalid,@"packageSchemes 包类型无效");return nil;}
     for(NSString *key in @[@"packageScheme",@"cpuArchitecture"]){NSArray *allowed=[key isEqual:@"packageScheme"]?@[@"rootless",@"rootful",@"roothide"]:@[@"arm64",@"arm64e"];if(config[key]&&![allowed containsObject:config[key]]){if(error)*error=ImportError(TMCArchiveProjectInvalid,[key stringByAppendingString:@" 值不受支持"]);return nil;}}
-    for(NSString *key in @[@"package",@"exportDylib",@"collectErrors",@"objcArc"])if(config[key]&&![config[key] isKindOfClass:NSNumber.class]){if(error)*error=ImportError(TMCArchiveProjectInvalid,[key stringByAppendingString:@" 应为布尔值"]);return nil;}
+    for(NSString *key in @[@"package",@"exportDylib",@"collectErrors",@"objcArc",@"exportIPA"])if(config[key]&&![config[key] isKindOfClass:NSNumber.class]){if(error)*error=ImportError(TMCArchiveProjectInvalid,[key stringByAppendingString:@" 应为布尔值"]);return nil;}
+    if(config[@"outputKind"]&&![@[@"dylib",@"executable",@"app"] containsObject:config[@"outputKind"]]){if(error)*error=ImportError(TMCArchiveProjectInvalid,@"outputKind 需为 dylib、executable 或 app");return nil;}
     NSArray *sources=existing&&config[@"sources"]?config[@"sources"]:nil;
     NSDictionary *makeResult=existing?@{@"settings":@{},@"unresolved":@{},@"notes":@[]}:TMCReadTheosMakefile(root,error);
     if(!makeResult)return nil;
