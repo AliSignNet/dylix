@@ -17,7 +17,7 @@ jobs:
   build:
     name: Build unsigned IPA
     if: ${{ github.event.repository.private == false }}
-    runs-on: macos-15-intel
+    runs-on: macos-26
     timeout-minutes: 180
 
     steps:
