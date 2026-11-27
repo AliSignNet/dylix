@@ -12,6 +12,7 @@ permissions:
 jobs:
   build:
     name: Build unsigned IPA
+    if: ${{ github.event.repository.private == false }}
     runs-on: macos-15
     timeout-minutes: 180
 
